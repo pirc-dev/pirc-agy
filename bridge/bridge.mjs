@@ -24419,6 +24419,8 @@ function waitingOf(p2) {
 var AGENT = { id: "agy", name: "Antigravity" };
 var PROMPT_MAX = 64 * 1024;
 var MODEL_EVERY_MS = 2e3;
+var WAIT_EVERY = 150;
+var WAIT_READS = 20;
 var AgySession = class {
   model;
   o;
@@ -24695,14 +24697,19 @@ var AgySession = class {
   async waiting(s2) {
     const w2 = s2.waiting;
     const question = !!w2?.question;
-    let screen;
-    try {
-      screen = await this.o.terminal?.screen();
-    } catch (e) {
-      this.log(`reading the terminal: ${e.message}`);
+    let listed2 = [];
+    for (let n3 = 0; this.o.terminal && n3 < WAIT_READS; n3++) {
+      if (n3) await new Promise((r2) => setTimeout(r2, WAIT_EVERY));
+      if (this.seen.get(s2.idx)?.status !== STATUS.waiting) return;
+      try {
+        const screen = await this.o.terminal.screen();
+        listed2 = screen ? choices(screen) : [];
+      } catch (e) {
+        this.log(`reading the terminal: ${e.message}`);
+      }
+      if (listed2.length) break;
     }
     if (this.seen.get(s2.idx)?.status !== STATUS.waiting) return;
-    const listed2 = screen ? choices(screen) : [];
     const sig = listed2.map((c2) => `${c2.key}${c2.label}`).join("|");
     if (this.open && this.open.idx === s2.idx && this.open.choices.map((c2) => `${c2.key}${c2.label}`).join("|") === sig) return;
     if (this.open) this.closeOpen();
@@ -25307,7 +25314,7 @@ function claim(name) {
 }
 
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.82" : "dev";
+var VERSION = true ? "0.7.1-test.83" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
 var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join13(homedir6(), ".gemini", "antigravity-cli");
 var MARKS = join13(dirname7(configPath()), "agy-sessions");
