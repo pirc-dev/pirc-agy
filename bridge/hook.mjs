@@ -23,6 +23,22 @@ function running(name) {
   }
 }
 
+// extension/src/agy/held.ts
+import { execFile, execFileSync } from "node:child_process";
+var LOCK = /\/presence\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/;
+function heldIn(lsof) {
+  const ids = new Set(lsof.split("\n").filter((l) => l.startsWith("n")).map((l) => LOCK.exec(l.slice(1))?.[1]).filter((x) => !!x));
+  return ids.size === 1 ? [...ids][0] : void 0;
+}
+function heldConversationSync(pid) {
+  try {
+    return heldIn(execFileSync("lsof", ["-n", "-a", "-p", String(pid), "-Fn"], { timeout: 3e3, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+  } catch (e) {
+    const out = e.stdout;
+    return out ? heldIn(out) : void 0;
+  }
+}
+
 // extension/src/agy/hook.ts
 async function hook() {
   let input = "";
@@ -44,6 +60,8 @@ async function hook() {
   }
   if (running(conv)) return;
   if (existsSync(join2(STATE, `${agyClaim(process.ppid)}.wait`)) && running(agyClaim(process.ppid))) {
+    const held = heldConversationSync(process.ppid);
+    if (held && held !== conv) return;
     writeFileSync2(conversationFile(process.ppid), conv, { mode: 384 });
     return;
   }
