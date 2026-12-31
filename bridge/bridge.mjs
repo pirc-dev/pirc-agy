@@ -3719,9 +3719,9 @@ var require_websocket_server = __commonJS({
 });
 
 // extension/src/agy/bridge.ts
-import { closeSync as closeSync4, existsSync as existsSync7, mkdirSync as mkdirSync9, openSync as openSync4, readFileSync as readFileSync9, readSync, renameSync as renameSync7, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync9, fstatSync } from "node:fs";
+import { closeSync as closeSync4, existsSync as existsSync7, mkdirSync as mkdirSync9, openSync as openSync4, readFileSync as readFileSync10, readSync, renameSync as renameSync7, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync9, fstatSync } from "node:fs";
 import { homedir as homedir10 } from "node:os";
-import { dirname as dirname7, join as join14 } from "node:path";
+import { dirname as dirname7, join as join15 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { spawn as spawn2 } from "node:child_process";
@@ -24186,7 +24186,7 @@ function cleanEnv(env, model = false) {
 // extension/src/agent/standin.ts
 function standIn(agent2, first) {
   const SUPPORTED = new Set(agent2.requests.map(requestName));
-  const host = Host.succeeding(void 0, randomBytes7(8).toString("hex"), { pi: agent2.name, extension: `${agent2.version} (${agent2.name} bridge)` });
+  const host = Host.succeeding(void 0, agent2.instanceId || randomBytes7(8).toString("hex"), { pi: agent2.name, extension: `${agent2.version} (${agent2.name} bridge)` });
   host.builtins = agent2.builtins ?? [];
   const log = (s2) => host.log(`${agent2.name}: ${s2}`);
   const entries = [];
@@ -24974,11 +24974,13 @@ var AgySession = class {
   }
   // --- the session as found ------------------------------------------------------
   /** The session from its steps so far, with the CLI's models and the one in use. */
+  // A session taken over from an older bridge keeps its ID, which need not
+  // be its conversation's (one started pending), and its start.
   start(conv, steps, models2) {
     this.models = models2;
     this.current = conv.model ?? "";
     this.model = new ModelSession({ sessionId: conv.id, emit: this.o.emit, handler: this.handler(), now: this.o.now });
-    this.conversation = conv.pending ? "" : conv.id;
+    this.conversation = conv.pending ? "" : conv.conversation ?? conv.id;
     const marks2 = (this.conversation ? this.o.marks?.read(this.conversation) : void 0) ?? (this.o.replaces ? this.o.marks?.read(this.o.replaces) : void 0);
     this.model.info({
       agent: { ...AGENT, adapterVersion: this.o.version },
@@ -24990,7 +24992,7 @@ var AgySession = class {
       // The CLI resumes a conversation by its ID (agy --conversation).
       pastId: this.conversation,
       runsAt: 1,
-      startedAt: BigInt(this.now()),
+      startedAt: BigInt(conv.startedAt || this.now()),
       state: { status: 1 },
       modelLabel: this.label(this.current),
       deliveries: [1, 2, 3],
@@ -26310,6 +26312,11 @@ async function ownConversation(conv, pid, parentOf2, ms4 = 4e3, now = Date.now) 
   }
 }
 
+// extension/src/agy/takeover.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { readFileSync as readFileSync9 } from "node:fs";
+import { join as join14 } from "node:path";
+
 // extension/src/agy/files.ts
 import { mkdirSync as mkdirSync8, readFileSync as readFileSync8, rmSync as rmSync5, statSync as statSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
@@ -26368,16 +26375,65 @@ function claim(name) {
   };
 }
 
+// extension/src/agy/takeover.ts
+var TAKEOVER_ENV = { instance: "PIRC_AGY_INSTANCE", session: "PIRC_AGY_SESSION", started: "PIRC_AGY_STARTED" };
+async function takeOver(old, agyPid, d2 = systemDeps()) {
+  const name = agyClaim(agyPid);
+  if (d2.holder(name) === old && d2.isBridge(old)) {
+    d2.log(`taking the session over from bridge ${old}`);
+    try {
+      d2.stop(old);
+    } catch (e) {
+      d2.log(`bridge ${old}: ${e.message}`);
+    }
+  }
+  for (let i2 = 0; i2 < 100; i2++) {
+    const c2 = d2.claim(name);
+    if (c2) return c2;
+    await d2.sleep(100);
+  }
+  d2.log(`bridge ${old} kept the CLI`);
+  return void 0;
+}
+function isBridge(pid) {
+  try {
+    return /bridge\.mjs/.test(readFileSync9(`/proc/${pid}/cmdline`, "utf8"));
+  } catch {
+    try {
+      return /bridge\.mjs/.test(execFileSync3("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 3e3 }));
+    } catch {
+      return false;
+    }
+  }
+}
+function systemDeps(log = () => {
+}) {
+  return {
+    holder(name) {
+      try {
+        return Number(readFileSync9(join14(STATE, `${name}.pid`), "utf8")) || void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    isBridge,
+    stop: (pid) => process.kill(pid, "SIGTERM"),
+    claim,
+    sleep: (ms4) => new Promise((r2) => setTimeout(r2, ms4)),
+    log
+  };
+}
+
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.107" : "dev";
+var VERSION = true ? "0.7.1-test.109" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
-var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join14(homedir10(), ".gemini", "antigravity-cli");
-var MARKS = join14(dirname7(configPath()), "agy-sessions");
+var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join15(homedir10(), ".gemini", "antigravity-cli");
+var MARKS = join15(dirname7(configPath()), "agy-sessions");
 var marks = {
   read(id) {
     if (!ID2.test(id)) return void 0;
     try {
-      const m2 = JSON.parse(readFileSync9(join14(MARKS, `${id}.json`), "utf8"));
+      const m2 = JSON.parse(readFileSync10(join15(MARKS, `${id}.json`), "utf8"));
       return { muted: m2.muted === true, pinned: typeof m2.pinned === "number" && Number.isFinite(m2.pinned) && m2.pinned > 0 ? m2.pinned : 0, hidden: m2.hidden === true };
     } catch {
       return void 0;
@@ -26386,7 +26442,7 @@ var marks = {
   write(id, m2) {
     if (!ID2.test(id)) throw new Error(`not a conversation ID: ${id}`);
     mkdirSync9(MARKS, { recursive: true, mode: 448 });
-    const path2 = join14(MARKS, `${id}.json`);
+    const path2 = join15(MARKS, `${id}.json`);
     writeFileSync9(`${path2}.tmp`, JSON.stringify(m2) + "\n", { mode: 384 });
     renameSync7(`${path2}.tmp`, path2);
   }
@@ -26397,11 +26453,11 @@ try {
 } catch {
 }
 function models(agy, log) {
-  const cache = join14(STATE, "models.json");
+  const cache = join15(STATE, "models.json");
   let now = [];
   let age = Infinity;
   try {
-    now = JSON.parse(readFileSync9(cache, "utf8"));
+    now = JSON.parse(readFileSync10(cache, "utf8"));
     age = Date.now() - statSync8(cache).mtimeMs;
   } catch {
   }
@@ -26420,10 +26476,10 @@ function models(agy, log) {
   );
   return { now, fresh };
 }
-var upFile = (conv) => join14(STATE, `${conv}.up`);
+var upFile = (conv) => join15(STATE, `${conv}.up`);
 function parentOf(conv) {
   try {
-    const db = new DatabaseSync(join14(AGY_HOME, "conversation_summaries.db"), { readOnly: true });
+    const db = new DatabaseSync(join15(AGY_HOME, "conversation_summaries.db"), { readOnly: true });
     try {
       const r2 = db.prepare("SELECT parent_conversation_id AS p FROM conversation_summaries WHERE conversation_id = ?").get(conv);
       return r2?.p || void 0;
@@ -26434,7 +26490,9 @@ function parentOf(conv) {
     return void 0;
   }
 }
-async function bridge(given, agyPid, folder2, replaces) {
+var LINK_WAIT_MS = 6e4;
+var HELD_LOOK_MS = 15e3;
+async function bridge(given, agyPid, folder2, replaces, takeover) {
   const held = [];
   const release = () => {
     for (const r2 of held.splice(0).reverse()) r2();
@@ -26444,27 +26502,28 @@ async function bridge(given, agyPid, folder2, replaces) {
     process.exit(0);
   };
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => stop());
-  const wait = join14(STATE, `${agyClaim(agyPid)}.wait`);
-  if (given && !await ownConversation(given, agyPid, parentOf)) return;
-  if (given) {
+  const wait = join15(STATE, `${agyClaim(agyPid)}.wait`);
+  if (given && !takeover && !await ownConversation(given, agyPid, parentOf)) return;
+  if (given && !takeover) {
     const c2 = claim(given);
     if (!c2) return;
     held.push(c2);
     if (existsSync7(wait)) writeFileSync9(conversationFile(agyPid), given, { mode: 384 });
   }
-  let atCli = claim(agyClaim(agyPid));
+  let atCli = takeover ? void 0 : claim(agyClaim(agyPid));
   if (atCli) held.push(atCli, () => rmSync6(conversationFile(agyPid), { force: true }));
-  else if (!given) return;
+  else if (!given && !takeover) return;
   const takeCli = () => {
     if (atCli) return;
     atCli = claim(agyClaim(agyPid));
     if (atCli) held.push(atCli, () => rmSync6(conversationFile(agyPid), { force: true }));
   };
-  if (!given) {
+  const waitForConversation = () => {
     rmSync6(conversationFile(agyPid), { force: true });
     writeFileSync9(wait, String(process.pid), { mode: 384 });
     held.push(() => rmSync6(wait, { force: true }));
-  }
+  };
+  if (!given && !takeover) waitForConversation();
   const env = { ...process.env };
   const AGY = onPath("agy", env.PATH ?? "");
   let toPircd;
@@ -26472,7 +26531,7 @@ async function bridge(given, agyPid, folder2, replaces) {
     { sendFrame: (f2) => toPircd?.(f2) ?? false },
     () => create(ManifestSchema, {
       agent: { ...AGENT, adapterVersion: VERSION },
-      launchCommand: AGY ? launchCommand(AGY, process.execPath, join14(HERE, "bridge.mjs")) : [],
+      launchCommand: AGY ? launchCommand(AGY, process.execPath, join15(HERE, "bridge.mjs")) : [],
       resumeArgs: ["--conversation", "{}"],
       minor: MODEL_MINOR
     }),
@@ -26480,10 +26539,15 @@ async function bridge(given, agyPid, folder2, replaces) {
     // Every one but the conversation this bridge follows.
     (list) => agyPastSessions(list, AGY_HOME, (id) => id === conv)
   );
+  let linked = () => {
+  };
+  let added = false;
+  const isLinked = new Promise((r2) => linked = r2);
   const s2 = standIn(
     {
       name: AGENT.name,
       version: VERSION,
+      instanceId: takeover?.instance,
       requests: [],
       models: () => [],
       api: "google",
@@ -26498,12 +26562,13 @@ async function bridge(given, agyPid, folder2, replaces) {
       setThinking: () => {
       },
       status: (text) => s2.log(text),
-      pircd: join14(HERE, "pircd.mjs"),
+      pircd: join15(HERE, "pircd.mjs"),
       offline: (joined) => joined ? "PiRC: pircd is turned off" : "PiRC: this computer is not on a PiRC account",
       model: {
         connected: (sendFrame, version) => {
           toPircd = sendFrame;
           adapter.onConnected(version);
+          if (added) linked();
           if (conv) writeFileSync9(upFile(conv), String(process.pid), { mode: 384 });
         },
         lost: () => {
@@ -26538,7 +26603,7 @@ async function bridge(given, agyPid, folder2, replaces) {
     terminal: pane && terminalOf2(pane),
     noTerminal: "Antigravity runs in a terminal PiRC cannot type into: run it in Rex, tmux or herdr",
     saveFile: (sessionId, client, a2) => a2.path ? files.takeFile(sessionId, client, a2.name, a2.mediaType, a2.path) : files.saveWhole(sessionId, client, a2.name, a2.mediaType, a2.inline),
-    keepDefault: (change) => keepDefault(join14(AGY_HOME, "settings.json"), change),
+    keepDefault: (change) => keepDefault(join15(AGY_HOME, "settings.json"), change),
     launchId: env[LAUNCH_ENV],
     replaces,
     marks,
@@ -26553,13 +26618,30 @@ async function bridge(given, agyPid, folder2, replaces) {
   );
   await places.refresh();
   let conv = given ?? "";
+  const handover = async () => {
+    if (!takeover) return;
+    const timeout = new Promise((r2) => setTimeout(() => r2(false), LINK_WAIT_MS).unref());
+    if (!await Promise.race([isLinked.then(() => true), timeout])) {
+      log(`pircd did not take the session from this bridge: bridge ${takeover.pid} keeps it`);
+      process.exit(0);
+    }
+    await new Promise((r2) => setTimeout(r2, 1e3));
+    atCli = await takeOver(takeover.pid, agyPid, systemDeps(log));
+    if (atCli) held.push(atCli, () => rmSync6(conversationFile(agyPid), { force: true }));
+  };
   if (!conv) {
-    const sessionId = randomUUID3();
+    const sessionId = takeover?.sessionId || randomUUID3();
     log(`a CLI with no conversation yet: ${opened2 ? `typed into its ${opened2.kind} pane` : "followed only, its terminal is not Rex, tmux or herdr"}`);
-    agy.start({ id: sessionId, folder: folder2, pending: true }, [], m2.now);
+    agy.start({ id: sessionId, folder: folder2, pending: true, startedAt: takeover?.startedAt }, [], m2.now);
     adapter.add(agy.model);
+    added = true;
+    if (toPircd) linked();
     places.watch();
     s2.start({ sessionId, cwd: folder2, file: "", echo: false });
+    if (takeover) {
+      await handover();
+      waitForConversation();
+    }
     void m2.fresh.then((list) => list && agy.setModels(list));
     const gone = () => {
       places.stop();
@@ -26568,12 +26650,18 @@ async function bridge(given, agyPid, folder2, replaces) {
       s2.end();
       release();
     };
+    let looked = 0;
     while (!conv) {
       if (!alive2()) return gone();
       try {
-        const c3 = readFileSync9(conversationFile(agyPid), "utf8").trim();
+        const c3 = readFileSync10(conversationFile(agyPid), "utf8").trim();
         if (ID2.test(c3)) conv = c3;
       } catch {
+      }
+      if (!conv && Date.now() - looked > HELD_LOOK_MS) {
+        looked = Date.now();
+        const c3 = await heldConversation(agyPid).catch(() => void 0);
+        if (c3 && await ownConversation(c3, agyPid, parentOf, 0)) conv = c3;
       }
       if (!conv) {
         void agy.tick();
@@ -26585,14 +26673,14 @@ async function bridge(given, agyPid, folder2, replaces) {
     held.push(c2);
     rmSync6(wait, { force: true });
   }
-  const dbPath = join14(AGY_HOME, "conversations", `${conv}.db`);
+  const dbPath = join15(AGY_HOME, "conversations", `${conv}.db`);
   while (!existsSync7(dbPath)) {
     if (!alive2()) return release();
     await new Promise((r2) => setTimeout(r2, 300));
   }
   const store = await openStore(dbPath);
   const read = () => store.read();
-  const transcript = join14(AGY_HOME, "brain", conv, ".system_generated", "logs", "transcript_full.jsonl");
+  const transcript = join15(AGY_HOME, "brain", conv, ".system_generated", "logs", "transcript_full.jsonl");
   let tAt = 0;
   let tBuf = "";
   const lastModel = () => {
@@ -26629,12 +26717,22 @@ async function bridge(given, agyPid, folder2, replaces) {
   };
   if (given) {
     log(`conversation ${conv}: ${opened2 ? `typed into its ${opened2.kind} pane` : "followed only, its terminal is not Rex, tmux or herdr"}`);
-    agy.start({ id: conv, folder: folder2, model: lastModel() }, read(), m2.now);
+    const sessionId = takeover?.sessionId || conv;
+    agy.start({ id: sessionId, conversation: conv, folder: folder2, model: lastModel(), startedAt: takeover?.startedAt }, read(), m2.now);
     adapter.add(agy.model);
+    added = true;
+    if (toPircd) linked();
     places.watch();
-    held.push(() => rmSync6(upFile(conv), { force: true }));
-    s2.start({ sessionId: conv, cwd: folder2, file: "", echo: false });
+    s2.start({ sessionId, cwd: folder2, file: "", echo: false });
     void m2.fresh.then((list) => list && agy.setModels(list));
+    if (takeover) {
+      await handover();
+      const c2 = claim(conv);
+      if (c2) held.push(c2);
+      else log(`conversation ${conv}: another bridge holds it`);
+      if (toPircd) writeFileSync9(upFile(conv), String(process.pid), { mode: 384 });
+    }
+    held.push(() => rmSync6(upFile(conv), { force: true }));
   } else {
     log(`conversation ${conv}: made by its first prompt`);
     agy.conversationIs(conv);
@@ -26642,7 +26740,7 @@ async function bridge(given, agyPid, folder2, replaces) {
     if (model) agy.modelSeen(model);
     agy.steps(read());
   }
-  const stops = join14(STATE, `${conv}.stop`);
+  const stops = join15(STATE, `${conv}.stop`);
   let stopAt = 0;
   try {
     stopAt = statSync8(stops).size;
@@ -26670,7 +26768,7 @@ async function bridge(given, agyPid, folder2, replaces) {
     if (!ids2.length) return;
     let running2 = /* @__PURE__ */ new Map();
     try {
-      const db = new DatabaseSync(join14(AGY_HOME, "conversation_summaries.db"), { readOnly: true });
+      const db = new DatabaseSync(join15(AGY_HOME, "conversation_summaries.db"), { readOnly: true });
       try {
         const rows2 = db.prepare(`SELECT conversation_id AS id, status, not_fully_idle AS busy FROM conversation_summaries WHERE conversation_id IN (${ids2.map(() => "?").join(",")})`).all(...ids2);
         running2 = new Map(rows2.map((r2) => [r2.id, r2.status !== "CASCADE_RUN_STATUS_IDLE" || !!Number(r2.busy)]));
@@ -26681,7 +26779,7 @@ async function bridge(given, agyPid, folder2, replaces) {
       log(`the CLI's summaries: ${e.message}`);
     }
     for (const id of ids2) {
-      const path2 = join14(AGY_HOME, "conversations", `${id}.db`);
+      const path2 = join15(AGY_HOME, "conversations", `${id}.db`);
       const st2 = subStores.get(id);
       if (!st2 && !opening.has(id) && existsSync7(path2)) {
         opening.add(id);
@@ -26701,10 +26799,10 @@ async function bridge(given, agyPid, folder2, replaces) {
     try {
       const now = await heldConversation(agyPid);
       if (closed || !now || now === conv) return;
-      const reason = agy.endingAs(existsSync7(join14(AGY_HOME, "conversations", `${now}.db`)) && hasPrompt(join14(AGY_HOME, "conversations", `${now}.db`)));
+      const reason = agy.endingAs(existsSync7(join15(AGY_HOME, "conversations", `${now}.db`)) && hasPrompt(join15(AGY_HOME, "conversations", `${now}.db`)));
       log(`conversation ${conv}: the CLI now holds ${now}`);
       rmSync6(upFile(now), { force: true });
-      if (alive2()) spawn2(process.execPath, [join14(HERE, "bridge.mjs"), now, String(agyPid), folder2, conv], { detached: true, stdio: "ignore", env, cwd: folder2 || void 0 }).unref();
+      if (alive2()) spawn2(process.execPath, [join15(HERE, "bridge.mjs"), now, String(agyPid), folder2, conv], { detached: true, stdio: "ignore", env, cwd: folder2 || void 0 }).unref();
       for (let i2 = 0; i2 < 50 && !closed && !existsSync7(upFile(now)); i2++) await new Promise((r2) => setTimeout(r2, 100));
       quit(reason, now);
     } catch (e) {
@@ -26760,8 +26858,17 @@ function hasPrompt(path2) {
 }
 var arg = process.argv[2];
 var replaced = process.argv[5];
-if (arg && (ID2.test(arg) || arg === "--pending") && Number(process.argv[3]) > 0) await bridge(arg === "--pending" ? void 0 : arg, Number(process.argv[3]), process.argv[4] || process.cwd(), replaced && ID2.test(replaced) ? replaced : void 0);
+if (arg === "--takeover" && Number(process.argv[3]) > 0 && Number(process.argv[4]) > 0 && process.env[TAKEOVER_ENV.instance] && process.env[TAKEOVER_ENV.session]) {
+  const agyPid = Number(process.argv[4]);
+  const conv = await heldConversation(agyPid).catch(() => void 0);
+  await bridge(conv, agyPid, process.argv[5] || process.cwd(), void 0, {
+    pid: Number(process.argv[3]),
+    instance: process.env[TAKEOVER_ENV.instance],
+    sessionId: process.env[TAKEOVER_ENV.session],
+    startedAt: Number(process.env[TAKEOVER_ENV.started]) || 0
+  });
+} else if (arg && (ID2.test(arg) || arg === "--pending") && Number(process.argv[3]) > 0) await bridge(arg === "--pending" ? void 0 : arg, Number(process.argv[3]), process.argv[4] || process.cwd(), replaced && ID2.test(replaced) ? replaced : void 0);
 else {
-  console.error("usage: node bridge.mjs <conversation id> | --pending <agy's pid> [<folder> [<conversation it replaces>]]");
+  console.error("usage: node bridge.mjs <conversation id> | --pending <agy's pid> [<folder> [<conversation it replaces>]] | --takeover <bridge's pid> <agy's pid> [<folder>]");
   process.exit(2);
 }
