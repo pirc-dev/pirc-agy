@@ -25040,14 +25040,14 @@ var AgySession = class {
   // The CLI rewound: what it did from step `from` on is no longer the
   // conversation. The log goes back to the last entry before it; what comes
   // next branches from there, the rest kept off the branch.
-  rewound(from) {
+  rewound(from, composerText = "") {
     let back = "";
     for (const e of this.model.state.entries) {
       if (e.childId) continue;
       const idx = Number(/\.[uacq](\d+)(?:[.:][\w.:]*)?$/.exec(e.id)?.[1] ?? NaN);
       if (idx < from) back = e.id;
     }
-    this.model.move(back);
+    this.model.move(back, { composerText });
     this.gen++;
     for (const idx of [...this.seen.keys()]) if (idx >= from) this.seen.delete(idx);
     for (const idx of [...this.live.keys()]) if (idx >= from) this.live.delete(idx);
@@ -25558,6 +25558,8 @@ var AgySession = class {
     this.model.actions({
       actions: [
         { id: "stop", label: "Stop", available: this.working && !!this.o.terminal, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "" : "nothing is running" },
+        { id: "copy", label: "Copy last reply", available: true },
+        { id: "rewind", label: "Rewind", takes: [1], available: !!this.o.terminal && !this.working, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "stop the turn first" : "" },
         ...TYPED.map((t2) => ({ id: t2.id, label: t2.label, takes: t2.id === "rename" ? [2] : [], available: !!this.o.terminal && !this.working, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "stop the turn first" : "" })),
         { id: "mute", label: "Mute", available: !info?.muted },
         { id: "unmute", label: "Unmute", available: !!info?.muted },
@@ -25603,6 +25605,50 @@ var AgySession = class {
   showQueue() {
     const waiting = this.sent.filter((x2) => x2.delivery > 1);
     this.model.queue({ entries: waiting.map((x2) => ({ id: x2.id, text: x2.text, delivery: x2.delivery, editable: false, client: x2.client })), complete: false });
+  }
+  // The CLI's own /rewind: its picker lists the prompts, oldest first, the
+  // cursor on "(current)" below them; Up once per prompt back from the end
+  // reaches this one, checked by its words before Enter. The CLI puts the
+  // prompt back in its input: emptied there, it goes to the client's composer.
+  async rewind(entryId) {
+    const e = this.model.entry(entryId);
+    const idx = Number(/\.u(\d+)$/.exec(entryId)?.[1] ?? NaN);
+    if (!e || e.kind.case !== "user" || !Number.isFinite(idx)) throw new Refused(INVALID, "a message you sent, please");
+    const said = conversation(this.model.state).entries.filter((x2) => x2.kind.case === "user");
+    const at3 = said.findIndex((x2) => x2.id === entryId);
+    if (at3 < 0) throw new Refused(GONE, "that message is not in the conversation now");
+    const words = e.kind.value.text;
+    const t2 = await this.idleTerminal("rewind");
+    await t2.type("/rewind");
+    let screen;
+    for (let i2 = 0; i2 < 30 && !(screen && rewindRows(screen)); i2++) {
+      await new Promise((r2) => setTimeout(r2, 100));
+      screen = await t2.screen();
+    }
+    const close = async () => {
+      const s2 = await t2.screen();
+      if (s2 && rewindRows(s2)) await t2.key("escape");
+    };
+    if (!screen || !rewindRows(screen)) {
+      await close();
+      throw new Refused(FAILED, "Antigravity's /rewind did not open");
+    }
+    for (let i2 = 0; i2 < said.length - at3; i2++) await t2.key("up");
+    screen = await t2.screen() ?? "";
+    const picked = rewindRows(screen)?.find((r2) => r2.selected)?.text ?? "";
+    if (!sameStart(picked, words)) {
+      await close();
+      throw new Refused(FAILED, "Antigravity's /rewind does not list that message where PiRC looked: rewind at the computer");
+    }
+    await t2.key("enter");
+    for (let i2 = 0; i2 < 30; i2++) {
+      const s2 = await t2.screen();
+      if (s2 && !rewindRows(s2)) break;
+      await new Promise((r2) => setTimeout(r2, 100));
+    }
+    await t2.key("clear");
+    this.rewound(idx, words);
+    this.state();
   }
   async idleTerminal(what, duringTurn = false) {
     const t2 = this.o.terminal;
@@ -25774,6 +25820,8 @@ var AgySession = class {
             await t2.key("escape");
             return;
           }
+          case "rewind":
+            return this.rewind(a2.entryId);
           case "quit":
           case "clear":
           case "compact":
@@ -25791,6 +25839,11 @@ var AgySession = class {
             await t2.type(`/${a2.id === "quit" ? "exit" : a2.id}`);
             return;
           }
+          case "copy": {
+            const text = latestReply(conversation(this.model.state).entries);
+            if (!text) throw new Refused(GONE, "there is no reply to copy");
+            return text;
+          }
           case "mute":
           case "unmute":
             return this.mark({ muted: a2.id === "mute" });
@@ -25806,6 +25859,23 @@ var AgySession = class {
     };
   }
 };
+function rewindRows(screen) {
+  const lines = screen.split("\n");
+  const top = lines.findIndex((l2) => l2.trim() === "Rewind Conversation");
+  if (top < 0) return void 0;
+  const rows2 = [];
+  for (const l2 of lines.slice(top + 1)) {
+    if (/^\s*Keyboard:/.test(l2)) break;
+    const m2 = /^(> |  )(\S.*)$/.exec(l2.trimEnd());
+    if (m2) rows2.push({ text: m2[2], selected: m2[1] === "> " });
+  }
+  return rows2;
+}
+function sameStart(row, words) {
+  const a2 = row.replace(/(…|\.\.\.)$/, "").trim();
+  const b2 = words.split("\n")[0].trim();
+  return !!a2 && (b2.startsWith(a2) || a2.startsWith(b2));
+}
 var TYPED = [
   { id: "quit", label: "Quit" },
   { id: "clear", label: "Clear" },
@@ -25929,6 +25999,7 @@ function terminalOf2(p2) {
       if (/^[0-9]$/.test(k2)) return p2.text(k2, false);
       if (k2 === "escape" || k2 === "enter" || k2 === "up" || k2 === "down") return p2.key(k2);
       if (k2 === "k") return p2.text("k", false);
+      if (k2 === "clear") return p2.text("", false);
       if (k2 === "btab") return p2.text("\x1B[Z", false);
       throw new Error(`no such key: ${k2}`);
     }
@@ -26269,7 +26340,7 @@ function claim(name) {
 }
 
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.100" : "dev";
+var VERSION = true ? "0.7.1-test.101" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
 var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join14(homedir10(), ".gemini", "antigravity-cli");
 var MARKS = join14(dirname7(configPath()), "agy-sessions");
