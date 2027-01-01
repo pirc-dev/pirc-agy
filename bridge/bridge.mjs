@@ -26208,6 +26208,7 @@ var AgySession = class {
     if (!t2) throw new Refused(NOT_OFFERED, this.o.noTerminal ?? "Antigravity's terminal cannot be typed into from here");
     if (this.working && !duringTurn) throw new Refused(BUSY, `Antigravity is working: ${what} once the turn ends`);
     if (this.open) throw new Refused(BUSY, "Antigravity is waiting on an answer");
+    if (this.o.holdsCli && !await this.o.holdsCli()) throw new Refused(GONE, "another conversation has taken this one's place in Antigravity");
     const screen = await t2.screen();
     if (screen === void 0) throw new Refused(GONE, "Antigravity's terminal has gone");
     if (footer(screen) === "working" && !duringTurn) throw new Refused(BUSY, this.working ? `Antigravity is working: ${what} once the turn ends` : "Antigravity's terminal has a menu or dialog open: close it there first");
@@ -26390,6 +26391,7 @@ var AgySession = class {
             }
             if (a2.id === "clear") this.typed = "clear";
             await t2.type(`/${a2.id === "quit" ? "exit" : a2.id}`);
+            if (a2.id === "clear") this.o.switching?.();
             return;
           }
           case "copy": {
@@ -26947,7 +26949,7 @@ function systemDeps(log = () => {
 }
 
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.114" : "dev";
+var VERSION = true ? "0.7.1-test.116" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
 var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join16(homedir10(), ".gemini", "antigravity-cli");
 var MARKS = join16(dirname7(configPath()), "agy-sessions");
@@ -27119,6 +27121,7 @@ async function bridge(given, agyPid, folder2, replaces, takeover) {
   const opened2 = await openedOf(env, agyPid).catch(() => void 0);
   const pane = opened2 && paneOf(opened2, runTool);
   const m2 = models(AGY, log);
+  let cli;
   const agy = new AgySession({
     version: VERSION,
     emit: (b2) => adapter.emitter(agy.model.sessionId)(b2),
@@ -27131,6 +27134,21 @@ async function bridge(given, agyPid, folder2, replaces, takeover) {
     marks,
     place: () => places.current,
     commands: () => agyCommands(),
+    holdsCli: async () => {
+      if (!cli) return true;
+      if (cli.closed()) return false;
+      const now = await heldConversation(agyPid).catch(() => void 0);
+      if (!cli.conv() || !now || now === cli.conv()) return true;
+      await cli.switched();
+      return false;
+    },
+    // Looked for every 150 ms for six seconds, not only on the beat.
+    switching: () => void (async () => {
+      for (let i2 = 0; i2 < 40 && cli && !cli.closed(); i2++) {
+        await new Promise((r2) => setTimeout(r2, 150));
+        await cli?.switched();
+      }
+    })(),
     log
   });
   const places = new PlaceTracker(
@@ -27275,7 +27293,7 @@ async function bridge(given, agyPid, folder2, replaces, takeover) {
     places.stop();
     agy.ended(reason, replacedBy);
     adapter.remove(agy.model.sessionId);
-    s2.end();
+    setTimeout(() => s2.end(), 200).unref();
     store.close();
     for (const st2 of subStores.values()) st2.close();
     release();
@@ -27315,9 +27333,10 @@ async function bridge(given, agyPid, folder2, replaces, takeover) {
       if (running2.has(id)) agy.subagentRunning(id, running2.get(id));
     }
   };
-  let asking = false;
-  const switched = async () => {
-    asking = true;
+  let asking;
+  const switched = () => asking ??= switchOnce().finally(() => asking = void 0);
+  cli = { conv: () => conv, closed: () => closed, switched };
+  const switchOnce = async () => {
     try {
       const now = await heldConversation(agyPid);
       if (closed || !now || now === conv) return;
@@ -27329,8 +27348,6 @@ async function bridge(given, agyPid, folder2, replaces, takeover) {
       quit(reason, now);
     } catch (e) {
       log(`which conversation the CLI holds: ${e.message}`);
-    } finally {
-      asking = false;
     }
   };
   const tick = () => {
