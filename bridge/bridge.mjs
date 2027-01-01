@@ -25441,6 +25441,9 @@ var AgySession = class {
   // The steps as last seen, by their index.
   seen = /* @__PURE__ */ new Map();
   working = false;
+  // A name given during a turn, typed as /rename once the CLI is idle.
+  renaming;
+  typingName = false;
   turns = 0;
   stopped = false;
   failed = "";
@@ -25992,6 +25995,7 @@ var AgySession = class {
    * or a tool refused.
    */
   tick() {
+    if (!this.working && this.renaming !== void 0 && !this.typingName) void this.typeName();
     if (!this.working && this.o.terminal && !this.checking && this.now() - this.modelReadAt >= MODEL_EVERY_MS) return this.readModel();
     if (!this.working || !this.o.terminal || this.checking) return Promise.resolve();
     const active = [...this.seen.values()].some((s2) => busy(s2.status));
@@ -26065,10 +26069,29 @@ var AgySession = class {
     this.lastReply = "";
     this.setWorking(false);
   }
+  // The name given during a turn, once nothing runs: kept while the
+  // terminal is busy (something typed, a question open), dropped when it
+  // cannot be typed at all.
+  async typeName() {
+    const name = this.renaming;
+    if (name === void 0) return;
+    this.typingName = true;
+    try {
+      const t2 = await this.idleTerminal("rename");
+      if (this.renaming !== name || this.working) return;
+      this.renaming = void 0;
+      await t2.type(`/rename ${name}`);
+    } catch (e) {
+      if (!(e instanceof Refused && e.code === BUSY) && this.renaming === name) this.renaming = void 0;
+    } finally {
+      this.typingName = false;
+    }
+  }
   setWorking(on) {
     if (this.working === on) return;
     this.working = on;
     if (!on) this.backgrounded();
+    if (!on && this.renaming !== void 0 && !this.typingName) void this.typeName();
     this.quietSince = 0;
     this.state();
     this.actions();
@@ -26113,7 +26136,8 @@ var AgySession = class {
         { id: "stop", label: "Stop", available: this.working && !!this.o.terminal, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "" : "nothing is running" },
         { id: "copy", label: "Copy last reply", available: true },
         { id: "rewind", label: "Rewind", takes: [1], available: !!this.o.terminal && !this.working, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "stop the turn first" : "" },
-        ...TYPED.map((t2) => ({ id: t2.id, label: t2.label, takes: t2.id === "rename" ? [2] : [], available: !!this.o.terminal && !this.working, unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working ? "stop the turn first" : "" })),
+        // Rename is taken during a turn too, and typed once it ends.
+        ...TYPED.map((t2) => ({ id: t2.id, label: t2.label, takes: t2.id === "rename" ? [2] : [], available: !!this.o.terminal && (!this.working || t2.id === "rename"), unavailableReason: !this.o.terminal ? this.o.noTerminal ?? "" : this.working && t2.id !== "rename" ? "stop the turn first" : "" })),
         { id: "mute", label: "Mute", available: !info?.muted },
         { id: "unmute", label: "Unmute", available: !!info?.muted },
         { id: "pin", label: "Pin", available: true },
@@ -26380,15 +26404,23 @@ var AgySession = class {
           case "clear":
           case "compact":
           case "rename": {
-            const t2 = await this.idleTerminal(a2.id === "quit" ? "quit" : a2.id);
             if (a2.id === "rename") {
               const name = a2.text.trim();
               if (!name) throw new Refused(INVALID, "a name, please");
               if (/[\p{Cc}]/u.test(name)) throw new Refused(INVALID, "one line, please");
-              await t2.type(`/rename ${name}`);
+              if (!this.o.terminal) throw new Refused(NOT_OFFERED, this.o.noTerminal ?? "Antigravity's terminal cannot be typed into from here");
+              if (this.working) {
+                this.renaming = name;
+                this.model.infoChange({ name });
+                return;
+              }
+              const t3 = await this.idleTerminal("rename");
+              this.renaming = void 0;
+              await t3.type(`/rename ${name}`);
               this.model.infoChange({ name });
               return;
             }
+            const t2 = await this.idleTerminal(a2.id === "quit" ? "quit" : a2.id);
             if (a2.id === "clear") this.typed = "clear";
             await t2.type(`/${a2.id === "quit" ? "exit" : a2.id}`);
             if (a2.id === "clear") this.o.switching?.();
@@ -26949,7 +26981,7 @@ function systemDeps(log = () => {
 }
 
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.116" : "dev";
+var VERSION = true ? "0.7.1-test.118" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
 var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join16(homedir10(), ".gemini", "antigravity-cli");
 var MARKS = join16(dirname7(configPath()), "agy-sessions");
