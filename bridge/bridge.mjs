@@ -26981,7 +26981,7 @@ function systemDeps(log = () => {
 }
 
 // extension/src/agy/bridge.ts
-var VERSION = true ? "0.7.1-test.120" : "dev";
+var VERSION = true ? "0.7.1-test.121" : "dev";
 var HERE = dirname7(fileURLToPath2(import.meta.url));
 var AGY_HOME = process.env.ANTIGRAVITY_CLI_HOME || join16(homedir10(), ".gemini", "antigravity-cli");
 var MARKS = join16(dirname7(configPath()), "agy-sessions");
